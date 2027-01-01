@@ -126,7 +126,11 @@ export default async function handler(req,res) {
   if (process.env.VERCEL_ENV === 'production') return respond(res,403,{error:'DIRECTOR accessible uniquement en Preview'});
   if (configNames.some(n=>!process.env[n])) return respond(res,503,{error:'Configuration Preview incomplète'});
   const origin=req.headers.origin;
-  if (origin && new URL(origin).host !== req.headers.host) return respond(res,403,{error:'Origine refusée'});
+  if (origin) {
+    try {
+      if (new URL(origin).host !== req.headers.host) return respond(res,403,{error:'Origine refusée'});
+    } catch { return respond(res,403,{error:'Origine invalide'}); }
+  }
   const token=(req.headers.authorization||'').replace(/^Bearer /i,'');
   if (!safeToken(token,process.env.DIRECTOR_ACCESS_TOKEN)) return respond(res,401,{error:'Accès réservé à DIRECTOR'});
   if (req.method==='POST' && Number(req.headers['content-length']||0)>100000)
@@ -167,16 +171,30 @@ export default async function handler(req,res) {
       if(!Number.isInteger(b.duration_ms)||b.duration_ms<1000||b.duration_ms>60000) return respond(res,400,{error:'Durée hors limites'});
       if(typeof b.movement!=='string'||b.movement.length>LIMIT||typeof b.preserve_text!=='string'||b.preserve_text.length>LIMIT) return respond(res,400,{error:'Texte trop long'});
       if(!['unassigned','fal','runway','comfyui'].includes(b.adapter_key)) return respond(res,400,{error:'Adaptateur non reconnu'});
+      if (!Number.isInteger(b.expected_revision) || b.expected_revision < 0) return respond(res,400,{error:'Numéro de révision invalide'});
       const std=await db.query('SELECT id FROM cineai.image_standards WHERE standard_code=$1 AND width_px=3840 AND height_px=2160 AND master_format=$2',[STANDARD,'PNG']);
       if(!std.rowCount) return respond(res,503,{error:'Standard d’image CINEAI absent'});
       await db.query('BEGIN');
       try{
+        const previous=await db.query(
+          'SELECT revision_number FROM cineai.director_drafts WHERE project_id=$1 AND shot_code=$2 FOR UPDATE',
+          [project.id,shot_code]
+        );
+        if ((previous.rowCount && previous.rows[0].revision_number!==b.expected_revision) ||
+            (!previous.rowCount && b.expected_revision!==0)) {
+          await db.query('ROLLBACK');
+          return respond(res,409,{error:'Révision modifiée : rechargez le plan depuis Neon avant de l’enregistrer.'});
+        }
         const startId=await resolveAsset(db,s3,project.id,b.start,'start');
         const endId=await resolveAsset(db,s3,project.id,b.end,'end');
         const saved=await db.query(
-          "INSERT INTO cineai.director_drafts(project_id,shot_code,image_standard_id,duration_ms,movement,preserve_text,adapter_key,start_asset_id,end_asset_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(project_id,shot_code) DO UPDATE SET image_standard_id=EXCLUDED.image_standard_id,duration_ms=EXCLUDED.duration_ms,movement=EXCLUDED.movement,preserve_text=EXCLUDED.preserve_text,adapter_key=EXCLUDED.adapter_key,start_asset_id=EXCLUDED.start_asset_id,end_asset_id=EXCLUDED.end_asset_id,revision_number=cineai.director_drafts.revision_number+1,updated_at=now() RETURNING id,shot_code,revision_number,updated_at",
-          [project.id,shot_code,std.rows[0].id,b.duration_ms,b.movement,b.preserve_text,b.adapter_key,startId,endId]
+          "INSERT INTO cineai.director_drafts(project_id,shot_code,image_standard_id,duration_ms,movement,preserve_text,adapter_key,start_asset_id,end_asset_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(project_id,shot_code) DO UPDATE SET image_standard_id=EXCLUDED.image_standard_id,duration_ms=EXCLUDED.duration_ms,movement=EXCLUDED.movement,preserve_text=EXCLUDED.preserve_text,adapter_key=EXCLUDED.adapter_key,start_asset_id=EXCLUDED.start_asset_id,end_asset_id=EXCLUDED.end_asset_id,revision_number=cineai.director_drafts.revision_number+1,updated_at=now() WHERE cineai.director_drafts.revision_number=$10 AND $10>0 RETURNING id,shot_code,revision_number,updated_at",
+          [project.id,shot_code,std.rows[0].id,b.duration_ms,b.movement,b.preserve_text,b.adapter_key,startId,endId,b.expected_revision]
         );
+        if (!saved.rowCount) {
+          await db.query('ROLLBACK');
+          return respond(res,409,{error:'Ce plan vient d’être modifié. Rechargez-le avant d’enregistrer.'});
+        }
         await db.query('COMMIT');
         return respond(res,200,{saved:saved.rows[0]});
       }catch(err){await db.query('ROLLBACK');throw err}
