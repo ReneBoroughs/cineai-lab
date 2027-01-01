@@ -108,6 +108,30 @@ $('manifest').onclick=()=>exportDoc(false);
 $('clear').onclick=()=>{if(!confirm('Réinitialiser le plan et les images chargées ?'))return;for(const which of ['start','end']){$(which).value='';showAsset(which,null)}$('shot').value='';$('direction').value='';$('locked').value='';$('duration').value='5';$('engine').value='unassigned';$('ratio').value='16:9';status('Plan réinitialisé.')};
 $('import').onclick=()=>$('importFile').click();
 $('importFile').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{const d=JSON.parse(await file.text());if(d.schema!=='cineai-lab.director.shot.v0.1')throw Error('Schéma CINEAI LAB non reconnu');for(const which of ['start','end']){const a=d.assets?.[which];if(a?.data_url){if(!/^data:image\/(png|jpeg|webp);base64,/.test(a.data_url)||a.data_url.length>maxSize*1.4)throw Error('Image non valide dans le plan');showAsset(which,{name:String(a.filename||which),mime:a.mime_type,size:a.byte_size,sha256:a.sha256,data:a.data_url})}else showAsset(which,null)}$('project').value=d.project?.title||'The Missing Piece';$('shot').value=d.shot?.id||'';$('duration').value=d.shot?.duration_seconds||5;$('ratio').value=d.shot?.aspect_ratio||'16:9';$('direction').value=d.direction?.movement||'';$('locked').value=d.direction?.preserve||'';$('engine').value=d.execution?.engine_adapter||'unassigned';status('Plan CINEAI LAB réimporté.',true)}catch(err){status('Import impossible : '+err.message)}finally{e.target.value=''}};
+window.CineAIDirector = {
+  snapshot: () => ({
+    shot_code: $('shot').value.trim(),
+    duration_ms: Math.round(Number($('duration').value) * 1000),
+    movement: $('direction').value.trim(),
+    preserve_text: $('locked').value.trim(),
+    adapter_key: $('engine').value,
+    start: state.start,
+    end: state.end
+  }),
+  restore: draft => {
+    $('project').value = draft.project || 'The Missing Piece';
+    $('shot').value = draft.shot_code || '';
+    $('duration').value = String((draft.duration_ms || 5000) / 1000);
+    $('direction').value = draft.movement || '';
+    $('locked').value = draft.preserve_text || '';
+    $('engine').value = draft.adapter_key || 'unassigned';
+    $('ratio').value = '16:9';
+    showAsset('start', draft.start || null);
+    showAsset('end', draft.end || null);
+    status('Plan DIRECTOR chargé dans l’éditeur.', true);
+  }
+};
 })();
 </script>
+<script src="/director-neon.js" defer></script>
 </body></html>
