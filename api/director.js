@@ -119,7 +119,7 @@ async function readDraft(db,s3,projectId,shotCode) {
     end:row.end_asset_id ? await signedAsset(row.end_asset_id,row.end_name,row.end_uri) : null,
   };
 }
-export default async function handler(req,res) {
+async function handler(req,res) {
   res.setHeader('Cache-Control','no-store, private');
   res.setHeader('X-Content-Type-Options','nosniff');
   if (!['GET','POST'].includes(req.method)) return respond(res,405,{error:'Méthode refusée'});
@@ -206,3 +206,36 @@ export default async function handler(req,res) {
     return respond(res,500,{error:'Erreur serveur. Vérifier la connexion Preview, le stockage et le schéma Neon.'});
   }finally{await db.end().catch(()=>{})}
 }
+
+
+// Vercel's standalone Node.js Functions use the standard Request/Response API.
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    let body;
+    if (request.method === 'POST') {
+      try { body = await request.json(); } catch {
+        return new Response(JSON.stringify({error:'JSON invalide'}), {
+          status:400,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}
+        });
+      }
+    }
+    const outgoing = new Headers({'Content-Type':'application/json; charset=utf-8'});
+    const response = {
+      setHeader(name,value) { outgoing.set(name,value); },
+      status(statusCode) {
+        return {
+          json(data) {
+            return new Response(JSON.stringify(data),{status:statusCode,headers:outgoing});
+          },
+        };
+      },
+    };
+    return handler({
+      method:request.method,
+      headers:Object.fromEntries(request.headers.entries()),
+      query:Object.fromEntries(url.searchParams),
+      body,
+    },response);
+  },
+};
